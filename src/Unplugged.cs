@@ -486,7 +486,8 @@ class Aplicativo : ApplicationContext
     readonly NotifyIcon icone;
     readonly AvisoDeTela aviso;
     readonly System.Windows.Forms.Timer relogio;
-    readonly ToolStripMenuItem linhaRtx, linhaGasto;
+    readonly Estado linhaRtx, linhaGasto;
+    readonly ToolStripMenuItem linhaAtualizar;
     bool? cabo, caboAplicado;
     volatile bool acordou;
     DateTime? naBateriaDesde;
@@ -499,11 +500,12 @@ class Aplicativo : ApplicationContext
     {
         if (Config.ServicoParado) Rtx.ReligarServico();
         aviso = new AvisoDeTela();
-        linhaRtx = new ToolStripMenuItem("RTX") { Enabled = false };
-        linhaGasto = new ToolStripMenuItem("Bateria") { Enabled = false };
+        linhaRtx = new Estado("RTX");
+        linhaGasto = new Estado("Bateria");
+        linhaAtualizar = new ToolStripMenuItem("Verificar atualização", null, delegate { Atualizar(true); });
         var menu = new ContextMenuStrip();
         menu.Items.AddRange(new ToolStripItem[] {
-            new ToolStripMenuItem(Util.Nome + " " + Application.ProductVersion) { Enabled = false },
+            new Topo(Util.Nome, "Versão " + Application.ProductVersion), new ToolStripSeparator(),
             linhaRtx, linhaGasto, new ToolStripSeparator(),
             Opcao("Desligar a RTX na bateria", "Rtx"),
             Opcao("Apagar o teclado junto com a tela", "Teclado"),
@@ -512,21 +514,30 @@ class Aplicativo : ApplicationContext
         menu.Items.AddRange(new ToolStripItem[] {
             new ToolStripSeparator(),
             new ToolStripMenuItem("Tentar desligar a RTX agora", null, delegate { TentarAgora(); }),
+            linhaAtualizar,
             new ToolStripMenuItem("Abrir registro", null, delegate { Process.Start("explorer.exe", "\"" + Util.ArquivoLog + "\""); }),
+            new ToolStripMenuItem("Sobre", null, delegate { Sobre.Mostrar(); }),
             new ToolStripMenuItem("Sair", null, delegate { Sair(); }) });
-        menu.Opening += delegate { Atualizar(); };
+        Tema.Preparar(menu);
+        menu.Opening += delegate { Atualizar(); Tema.Aplicar(menu); };
         icone = new NotifyIcon { Icon = Icon.ExtractAssociatedIcon(Util.Exe), Text = Util.Nome, ContextMenuStrip = menu, Visible = true };
+        // o botao esquerdo abre o mesmo menu; clicar de novo no icone fecha
+        var abrir = typeof(NotifyIcon).GetMethod("ShowContextMenu", BindingFlags.Instance | BindingFlags.NonPublic);
+        DateTime fechou = DateTime.MinValue;
+        menu.Closed += delegate { fechou = DateTime.UtcNow; };
+        icone.MouseUp += (o, e) => { if (e.Button == MouseButtons.Left && abrir != null && (DateTime.UtcNow - fechou).TotalMilliseconds > 300) abrir.Invoke(icone, null); };
         SystemEvents.PowerModeChanged += AoMudarEnergia;
         relogio = new System.Windows.Forms.Timer { Interval = 3000 };
-        relogio.Tick += delegate { Verificar(); };
+        relogio.Tick += delegate { Verificar(); Atualizar(false); };
         relogio.Start();
+        Atualizacao.AoAbrir();
         Util.Log("iniciado; versao " + Application.ProductVersion + "; modelo " + Notebook.Modelo() + "; RTX presente=" + Rtx.Presente());
         Verificar();
     }
 
     static ToolStripMenuItem Opcao(string texto, string chave)
     {
-        var i = new ToolStripMenuItem(texto) { CheckOnClick = true, Checked = Config.Ler(chave, 1) == 1 };
+        var i = new Chave(texto, Config.Ler(chave, 1) == 1);
         i.CheckedChanged += delegate { Config.Gravar(chave, i.Checked ? 1 : 0); };
         return i;
     }
@@ -550,8 +561,27 @@ class Aplicativo : ApplicationContext
         bool rtx = Rtx.Presente(), bat = Notebook.NaBateria();
         string m = motivo;
         linhaRtx.Text = !rtx ? "RTX desligada" : ocupado == 1 ? "RTX: desligando..." : "RTX ligada" + (bat && m != null ? ": " + m : "");
+        linhaRtx.Ponto = !rtx ? Estado.Verde : bat ? Estado.Amarelo : Estado.Cinza;
+        linhaGasto.Ponto = bat ? Estado.Amarelo : Estado.Verde;
         double w = Notebook.Watts();
         linhaGasto.Text = !bat ? "Na tomada" : w > 0 ? "Na bateria: " + w.ToString("0.0") + " W" : "Na bateria";
+    }
+
+    // clicou = pelo menu; senao, a cada volta do relogio.
+    void Atualizar(bool clicou)
+    {
+        if (clicou)
+        {
+            if (Atualizacao.Nova == null) Atualizacao.Verificar(true);
+            else if (ocupado == 1) Atualizacao.Aviso = "Espere a RTX terminar de desligar e tente de novo.";
+            else Atualizacao.Instalar();
+        }
+        else Atualizacao.Periodica();
+        string s = Atualizacao.Situacao, a = Atualizacao.Aviso;
+        var nova = Atualizacao.Nova;
+        linhaAtualizar.Text = s ?? (nova != null ? "Atualizar para a versão " + nova.Versao : "Verificar atualização");
+        linhaAtualizar.Enabled = s == null;
+        if (a != null) { Atualizacao.Aviso = null; icone.ShowBalloonTip(6000, Util.Nome, a, ToolTipIcon.Info); }
     }
 
     void AoMudarEnergia(object o, PowerModeChangedEventArgs e)
@@ -593,7 +623,7 @@ class Aplicativo : ApplicationContext
 
     void Disparar()
     {
-        if (Interlocked.CompareExchange(ref ocupado, 1, 0) != 0) return;
+        if (Atualizacao.Situacao != null || Interlocked.CompareExchange(ref ocupado, 1, 0) != 0) return;
         var t = new Thread(delegate()
         {
             try
