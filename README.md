@@ -11,11 +11,11 @@ Mais bateria no **Lenovo LOQ 15IAX9E (83ME)**: desliga a RTX 3050 ao sair da tom
 ## Como baixar
 
 1. Abra a [página da versão mais recente](https://github.com/kadulessa/jump-it-unplugged/releases/latest).
-2. Em **Assets**, baixe **JumpIT-Unplugged-Setup.exe**, execute e aceite o pedido de administrador.
+2. Em **Assets**, baixe **JumpIT-Unplugged-Setup.exe**, execute e aceite o pedido de administrador. O assistente deixa escolher a pasta e os atalhos.
 
 Se o Windows mostrar **"O Windows protegeu o computador"** (o arquivo não tem assinatura digital), clique em **Mais informações** e em **Executar assim mesmo**.
 
-O programa inicia com o Windows e fica perto do relógio. Clique no ícone para ver a situação da RTX, o gasto e as opções. Para remover, use **Configurações > Aplicativos**.
+O programa inicia com o Windows e fica perto do relógio. Clique no ícone para ver a situação da RTX, o gasto e as opções. Para remover, use **Configurações > Aplicativos** ou o atalho **Desinstalar** do Menu Iniciar. Para mudar de pasta, desinstale e instale de novo.
 
 **Atualizações:** quando houver versão nova, o programa avisa. Clique no ícone e em **Atualizar para a versão X**; ele baixa, confere e instala sozinho.
 
@@ -64,7 +64,7 @@ More battery life on the **Lenovo LOQ 15IAX9E (83ME)**: turns off the RTX 3050 w
 
 > **83ME model only.** The installer stops on any other laptop. The app menu is in Portuguese only.
 
-**Download:** open the [latest release](https://github.com/kadulessa/jump-it-unplugged/releases/latest), get **JumpIT-Unplugged-Setup.exe**, run it and accept the administrator prompt. If Windows shows "Windows protected your PC" (the file isn't digitally signed), click **More info** > **Run anyway**. The app starts with Windows and stays near the clock. Uninstall from **Settings > Apps**.
+**Download:** open the [latest release](https://github.com/kadulessa/jump-it-unplugged/releases/latest), get **JumpIT-Unplugged-Setup.exe**, run it and accept the administrator prompt. The setup wizard (in Portuguese) lets you choose the folder and shortcuts. If Windows shows "Windows protected your PC" (the file isn't digitally signed), click **More info** > **Run anyway**. The app starts with Windows and stays near the clock. Uninstall from **Settings > Apps**.
 
 **Updates:** when a new version is out, the app notifies you. Click its icon and then **Atualizar para a versão X** (Update to version X); it downloads, verifies and installs it.
 
