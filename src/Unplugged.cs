@@ -1,6 +1,7 @@
-// Jump IT Unplugged - Lenovo LOQ 15IAX9E (83ME)
+﻿// Jump IT Unplugged - Lenovo LOQ 15IAX9E (83ME)
 // 1) Na bateria, se a RTX nao desligar sozinha, reinicia o servico da NVIDIA que a mantem acordada.
 // 2) Apaga a luz do teclado quando a tela apaga e acende quando ela volta.
+// 3) Se os planos "Bateria longa" e Desempenho existirem, troca de plano e de 60/144 Hz com o cabo.
 // Compila com o csc do .NET Framework 4 (C# 5): veja build.ps1.
 using System;
 using System.Diagnostics;
@@ -104,7 +105,53 @@ static class Notebook
 static class Teclado
 {
     public const int Apagada = 1, Minimo = 2, Maximo = 3;
+    const uint Silencioso = 1, Equilibrado = 2;
 
+    // Modo do Fn+Q: 1 silencioso, 2 equilibrado, 3 desempenho; 0 = nao deu para ler.
+    static uint ModoFnQ(uint? novo)
+    {
+        using (var s = new ManagementObjectSearcher(@"root\WMI", "SELECT * FROM LENOVO_GAMEZONE_DATA"))
+            foreach (ManagementObject o in s.Get())
+                using (o)
+                {
+                    if (novo == null) using (var r = o.InvokeMethod("GetSmartFanMode", null, null)) return Convert.ToUInt32(r["Data"]);
+                    var p = o.GetMethodParameters("SetSmartFanMode");
+                    p["Data"] = novo.Value;
+                    o.InvokeMethod("SetSmartFanMode", p, null);
+                    return novo.Value;
+                }
+        return 0;
+    }
+
+    // Na bateria, o notebook apaga o teclado sempre que entra no Silencioso, e e o unico jeito confiavel:
+    // o comando de luz costuma ser ignorado. Na tomada nada funciona (testado nos tres modos).
+    // Devolve o modo em que estava (0 = nao mexeu).
+    public static uint ApagarPeloSilencioso()
+    {
+        try
+        {
+            uint antes = ModoFnQ(null);
+            if (antes == 0) { Util.Log("teclado: nao li o modo Fn+Q"); return 0; }
+            try { if (antes == Silencioso) { ModoFnQ(Equilibrado); Thread.Sleep(2500); } }
+            finally { ModoFnQ(Silencioso); }
+            Util.Log("teclado: apagado entrando no Silencioso; modo anterior " + antes);
+            return antes;
+        }
+        catch (Exception e) { Util.Log("teclado: erro ao apagar: " + e.Message); return 0; }
+    }
+
+    // No Silencioso so Fn+Espaco acende; nos outros modos, devolve o modo e tenta acender.
+    public static void Voltar(uint antes, int nivel)
+    {
+        if (antes == 0 || antes == Silencioso) return;
+        try
+        {
+            if (ModoFnQ(null) == Silencioso) { ModoFnQ(antes); Thread.Sleep(500); }
+            Util.Log("teclado: modo Fn+Q devolvido para " + antes);
+        }
+        catch (Exception e) { Util.Log("teclado: erro ao devolver o modo: " + e.Message); }
+        Luz(nivel);
+    }
     public static bool Luz(int nivel)
     {
         for (int i = 0; i < 3; i++)
@@ -245,6 +292,108 @@ static class Rtx
     }
 }
 
+// Verificacao de hardware do Lenovo Vantage: fica aberta em segundo plano e segura a RTX.
+static class VerificacaoLenovo
+{
+    static readonly string[] nomes = { "LdeApi.Server", "qt_server_app" };
+
+    static System.Collections.Generic.List<Process> Abertos()
+    {
+        var l = new System.Collections.Generic.List<Process>();
+        foreach (string n in nomes)
+            foreach (var p in Process.GetProcessesByName(n))
+                try { if (p.MainModule.FileName.IndexOf(@"\Lenovo\", StringComparison.OrdinalIgnoreCase) >= 0) l.Add(p); } catch { }
+        return l;
+    }
+
+    static double Cpu(System.Collections.Generic.List<Process> l)
+    {
+        double t = 0;
+        foreach (var p in l) try { p.Refresh(); t += p.TotalProcessorTime.TotalMilliseconds; } catch { }
+        return t;
+    }
+
+    // Fecha so se estiver parada; devolve false se houver um teste em andamento.
+    public static bool FecharSeParada()
+    {
+        var l = Abertos();
+        if (l.Count == 0) return true;
+        double antes = Cpu(l);
+        Thread.Sleep(5000);
+        if (Cpu(l) - antes > 250) return false;
+        foreach (var p in l) try { p.Kill(); p.WaitForExit(3000); } catch { }
+        Util.Log("rtx: fechei a verificacao de hardware do Vantage, que estava parada (" + l.Count + " processos)");
+        return true;
+    }
+}
+
+// Opcional: so funciona onde existem os dois planos de energia criados para isso.
+static class Planos
+{
+    const string Bateria = "7f320033-9452-428e-9538-d1763b9f35a5", Desempenho = "acd5740c-c2d1-4264-a9fa-c68b65976bbb", Painel = "AUO7EAD";
+
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    struct Dispositivo
+    {
+        public int cb;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)] public string Nome;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 128)] public string Descricao;
+        public int Flags;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 128)] public string ID;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 128)] public string Chave;
+    }
+
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    struct Modo
+    {
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)] public string Dev;
+        public short Spec, Drv, Size, Extra; public int Fields, X, Y, Orient, Fixed;
+        public short Color, Duplex, YRes, TT, Collate;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)] public string Form;
+        public short LogPix; public int Bpp, W, H, DFlags, Freq, IcmM, IcmI, Media, Dither, R1, R2, PW, PH;
+    }
+
+    [DllImport("user32", CharSet = CharSet.Unicode)] static extern bool EnumDisplayDevicesW(string d, uint i, ref Dispositivo dd, uint f);
+    [DllImport("user32", CharSet = CharSet.Unicode)] static extern bool EnumDisplaySettingsW(string d, int m, ref Modo dm);
+    [DllImport("user32", CharSet = CharSet.Unicode)] static extern int ChangeDisplaySettingsExW(string d, ref Modo dm, IntPtr h, uint f, IntPtr p);
+
+    static bool Existe(string guid)
+    {
+        using (var k = Registry.LocalMachine.OpenSubKey(@"SYSTEM\CurrentControlSet\Control\Power\User\PowerSchemes\" + guid)) return k != null;
+    }
+
+    public static bool Disponivel() { return Existe(Bateria) && Existe(Desempenho); }
+
+    static Dispositivo Novo() { var d = new Dispositivo(); d.cb = Marshal.SizeOf(typeof(Dispositivo)); return d; }
+
+    static string Frequencia(int hz)
+    {
+        for (uint i = 0; ; i++)
+        {
+            var a = Novo();
+            if (!EnumDisplayDevicesW(null, i, ref a, 0)) return "tela interna desligada";
+            if ((a.Flags & 1) == 0) continue;
+            for (uint j = 0; ; j++)
+            {
+                var m = Novo();
+                if (!EnumDisplayDevicesW(a.Nome, j, ref m, 0)) break;
+                if (m.ID.IndexOf(Painel, StringComparison.OrdinalIgnoreCase) < 0) continue;
+                var dm = new Modo(); dm.Size = (short)Marshal.SizeOf(typeof(Modo));
+                if (!EnumDisplaySettingsW(a.Nome, -1, ref dm)) return "tela sem leitura";
+                if (dm.Freq == hz) return "tela ja em " + hz + " Hz";
+                int antes = dm.Freq; dm.Freq = hz; dm.Fields = 0x400000;
+                return "tela " + antes + " para " + hz + " Hz, resultado " + ChangeDisplaySettingsExW(a.Nome, ref dm, IntPtr.Zero, 1, IntPtr.Zero);
+            }
+        }
+    }
+
+    public static void Aplicar(bool bateria)
+    {
+        int r = Util.Rodar("powercfg.exe", "/setactive " + (bateria ? Bateria : Desempenho));
+        Util.Log("energia: " + (bateria ? "Bateria longa" : "Desempenho") + ", codigo " + r + "; " + Frequencia(bateria ? 60 : 144));
+    }
+}
+
 static class Tarefa
 {
     // Inicia com o Windows, ja como administrador, para quem for administrador do notebook.
@@ -273,7 +422,8 @@ static class Tarefa
 
     public static int Instalar()
     {
-        // substitui a primeira versao do programa dos LEDs
+        // substitui as primeiras versoes, que rodavam em tarefas separadas
+        Util.Rodar("schtasks.exe", "/delete /tn \"Modo de energia automatico\" /f");
         Util.Rodar("schtasks.exe", "/delete /tn \"Luz do teclado com a tela\" /f");
         Encerrar("luz-teclado");
         string f = Path.Combine(Path.GetDirectoryName(Util.Exe), "tarefa.xml");
@@ -300,7 +450,7 @@ class AvisoDeTela : NativeWindow
     [DllImport("user32.dll", SetLastError = true)]
     static extern IntPtr RegisterPowerSettingNotification(IntPtr h, ref Guid g, int f);
     static Guid estadoDaTela = new Guid("6fe69556-704a-47a0-8f24-c28d936fda47");
-    bool apagueiEu;
+    uint modoAntes;
 
     public AvisoDeTela()
     {
@@ -314,8 +464,17 @@ class AvisoDeTela : NativeWindow
         if (m.Msg == 0x218 && m.WParam.ToInt64() == 0x8013)
         {
             int tela = Marshal.ReadInt32(m.LParam, 20);
-            if (tela == 0 && Config.Ler("Teclado", 1) == 1) apagueiEu = Teclado.Luz(Teclado.Apagada);
-            else if (tela == 1 && apagueiEu) apagueiEu = !Teclado.Luz(Config.Ler("BrilhoAoVoltar", Teclado.Minimo));
+            Util.Log("tela: " + (tela == 0 ? "apagou" : tela == 1 ? "acendeu" : "escureceu"));
+            if (tela == 0 && modoAntes == 0 && Config.Ler("Teclado", 1) == 1)
+            {
+                if (SystemInformation.PowerStatus.PowerLineStatus == PowerLineStatus.Offline) modoAntes = Teclado.ApagarPeloSilencioso();
+                else Util.Log("teclado: na tomada o notebook nao deixa apagar");
+            }
+            else if (tela == 1 && modoAntes != 0)
+            {
+                Teclado.Voltar(modoAntes, Config.Ler("BrilhoAoVoltar", Teclado.Minimo));
+                modoAntes = 0;
+            }
         }
         base.WndProc(ref m);
     }
@@ -323,11 +482,13 @@ class AvisoDeTela : NativeWindow
 
 class Aplicativo : ApplicationContext
 {
-    const int EsperaNaBateria = 40, MaximoTentativas = 3;
+    const int EsperaNaBateria = 25, MaximoTentativas = 3;
     readonly NotifyIcon icone;
     readonly AvisoDeTela aviso;
     readonly System.Windows.Forms.Timer relogio;
     readonly ToolStripMenuItem linhaRtx, linhaGasto;
+    bool? cabo, caboAplicado;
+    volatile bool acordou;
     DateTime? naBateriaDesde;
     DateTime proxima = DateTime.MinValue;
     int tentativas, ocupado;
@@ -346,14 +507,17 @@ class Aplicativo : ApplicationContext
             linhaRtx, linhaGasto, new ToolStripSeparator(),
             Opcao("Desligar a RTX na bateria", "Rtx"),
             Opcao("Apagar o teclado junto com a tela", "Teclado"),
-            MenuBrilho(), new ToolStripSeparator(),
+            MenuBrilho() });
+        if (Planos.Disponivel()) menu.Items.Add(Opcao("Trocar o plano de energia com o cabo", "Planos"));
+        menu.Items.AddRange(new ToolStripItem[] {
+            new ToolStripSeparator(),
             new ToolStripMenuItem("Tentar desligar a RTX agora", null, delegate { TentarAgora(); }),
             new ToolStripMenuItem("Abrir registro", null, delegate { Process.Start("explorer.exe", "\"" + Util.ArquivoLog + "\""); }),
             new ToolStripMenuItem("Sair", null, delegate { Sair(); }) });
         menu.Opening += delegate { Atualizar(); };
         icone = new NotifyIcon { Icon = Icon.ExtractAssociatedIcon(Util.Exe), Text = Util.Nome, ContextMenuStrip = menu, Visible = true };
         SystemEvents.PowerModeChanged += AoMudarEnergia;
-        relogio = new System.Windows.Forms.Timer { Interval = 15000 };
+        relogio = new System.Windows.Forms.Timer { Interval = 3000 };
         relogio.Tick += delegate { Verificar(); };
         relogio.Start();
         Util.Log("iniciado; versao " + Application.ProductVersion + "; modelo " + Notebook.Modelo() + "; RTX presente=" + Rtx.Presente());
@@ -392,13 +556,26 @@ class Aplicativo : ApplicationContext
 
     void AoMudarEnergia(object o, PowerModeChangedEventArgs e)
     {
-        if (e.Mode == PowerModes.Resume) { naBateriaDesde = null; tentativas = 0; proxima = DateTime.MinValue; }
+        if (e.Mode == PowerModes.Resume) acordou = true;
     }
 
     void Registrar(string t) { if (t != ultimoLog) { ultimoLog = t; Util.Log("rtx: " + t); } }
 
+    // So troca depois de duas leituras iguais, para ignorar um mau contato do cabo.
+    void VerificarPlano()
+    {
+        bool agora = !Notebook.NaBateria(), estavel = cabo == agora;
+        cabo = agora;
+        if (!estavel || caboAplicado == agora) return;
+        caboAplicado = agora;
+        if (Config.Ler("Planos", 1) == 1 && Planos.Disponivel())
+            ThreadPool.QueueUserWorkItem(delegate { try { Planos.Aplicar(!agora); } catch (Exception e) { Util.Log("energia: erro " + e.Message); } });
+    }
+
     void Verificar()
     {
+        if (acordou) { acordou = false; caboAplicado = null; naBateriaDesde = null; tentativas = 0; proxima = DateTime.MinValue; }
+        VerificarPlano();
         if (!Notebook.NaBateria()) { naBateriaDesde = null; tentativas = 0; proxima = DateTime.MinValue; motivo = null; ultimoLog = null; return; }
         if (naBateriaDesde == null) naBateriaDesde = DateTime.UtcNow;
         if (Config.Ler("Rtx", 1) != 1) return;
@@ -423,11 +600,18 @@ class Aplicativo : ApplicationContext
             {
                 string b = Rtx.Bloqueio();
                 motivo = b;
-                if (b != null) { proxima = DateTime.UtcNow.AddMinutes(5); Registrar("nao mexi: " + b); return; }
+                if (b != null) { proxima = DateTime.UtcNow.AddMinutes(1); Registrar("nao mexi: " + b); return; }
+                if (!VerificacaoLenovo.FecharSeParada())
+                {
+                    motivo = "verificação de hardware do Vantage em andamento";
+                    proxima = DateTime.UtcNow.AddMinutes(1);
+                    Registrar("nao mexi: " + motivo);
+                    return;
+                }
                 tentativas++;
                 Registrar("ligada na bateria; tentativa " + tentativas);
                 bool ok = Rtx.Desligar();
-                proxima = DateTime.UtcNow.AddMinutes(10);
+                proxima = DateTime.UtcNow.AddMinutes(3);
                 if (!ok) motivo = "não desligou na tentativa " + tentativas;
                 Registrar(ok ? "desligada depois da tentativa " + tentativas : "continua ligada depois da tentativa " + tentativas);
             }
